@@ -28,8 +28,10 @@ resource "aws_cloudwatch_metric_alarm" "alarm" {
   ok_actions                = each.value.ok_actions
   insufficient_data_actions = each.value.insufficient_data_actions
 
-  # Dimensiones
-  dimensions = each.value.dimensions
+  # Dimensiones. El provider AWS no admite dimensions junto con metric_query y el
+  # optional(map(string), {}) la convierte en {} aunque no se informe: se envía null con metric_queries.
+  # (metric_name/namespace/period/statistic ya se rechazan en la validación de alarm_config.)
+  dimensions = length(each.value.metric_queries) > 0 ? null : each.value.dimensions
 
   # Metric queries para alarmas complejas
   dynamic "metric_query" {
@@ -50,6 +52,13 @@ resource "aws_cloudwatch_metric_alarm" "alarm" {
           dimensions  = metric.value.dimensions
         }
       }
+    }
+  }
+
+  lifecycle {
+    precondition {
+      condition     = length(distinct(values(local.alarm_names))) == length(local.alarm_names)
+      error_message = "Dos alarmas resuelven al mismo nombre físico (revisar alarm_name_override)."
     }
   }
 

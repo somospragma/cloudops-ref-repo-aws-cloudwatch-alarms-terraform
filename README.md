@@ -18,11 +18,13 @@ Donde `{key}` es la clave del mapa `alarm_config` (ej: `ec2-web-high-cpu`).
 
 Ejemplo resultante: `dtl-vin-dev-cw-alarm-ec2-web-high-cpu`
 
+Si una alarma ya existe con otro nombre y se quiere adoptar sin recrearla (conservando historial y estado), se puede fijar el nombre físico exacto con `alarm_name_override` (ver [Adoptar alarmas existentes](#adoptar-alarmas-existentes-con-alarm_name_override)). El tag `Name` sigue siempre al nombre efectivo de la alarma.
+
 ## Requisitos
 
 | Requisito | Versión |
 |-----------|---------|
-| Terraform | `>= 1.14.0` |
+| Terraform | `>= 1.3.5` |
 | AWS Provider | `>= 4.31.0` |
 
 El módulo requiere un **provider alias** `aws.project`:
@@ -53,6 +55,7 @@ Cada entrada del mapa `alarm_config` acepta:
 
 | Atributo | Tipo | Default | Requerido | Descripción |
 |----------|------|---------|-----------|-------------|
+| `alarm_name_override` | `string` | `""` | No | Nombre físico exacto de la alarma. Si se omite (o es `""`/`null`), se usa `{client}-{project}-{environment}-cw-alarm-{key}`. Máx 255 caracteres. Dos alarmas no pueden resolver al mismo nombre |
 | `alarm_description` | `string` | — | **Sí** | Descripción de la alarma |
 | `comparison_operator` | `string` | — | **Sí** | Operador de comparación (ver valores válidos abajo) |
 | `evaluation_periods` | `number` | — | **Sí** | Períodos de evaluación |
@@ -329,7 +332,8 @@ alarm_config = {
 
 > **Ventaja:** Detecta automáticamente nuevos recursos con el tag sin necesidad de re-apply.
 > **Consideración:** La alarma es una sola para todo el grupo (no individual por recurso). Se activa si **cualquiera** de los recursos supera el umbral.
-> **Importante:** Cuando se usan `metric_queries`, los campos `metric_name`, `namespace`, `period`, `statistic` y `dimensions` deben dejarse en `null` / vacíos.
+> **Importante:** Cuando se usan `metric_queries`, no se pueden informar `metric_name`, `namespace`, `period`, `statistic` ni `dimensions` (no vacío) en la alarma: el provider AWS los rechaza junto con `metric_query` y el módulo lo valida. La métrica va dentro de cada `metric_queries[*].metric`.
+> **Atención:** CloudWatch no admite alarmas sobre expresiones `SEARCH`; este ejemplo sirve para graficar en dashboards, no para una alarma. Para alarmas con varias métricas use metric math sobre métricas explícitas (ver el ejemplo de metric math más abajo).
 
 #### ¿Cuál opción elegir?
 
@@ -412,6 +416,77 @@ alarm_config = {
   }
 }
 ```
+
+### Ejemplo: suma de una métrica con dimensiones distintas (metric math)
+
+```hcl
+alarm_config = {
+  "waf-blocked" = {
+    alarm_description   = "Peticiones bloqueadas por varias reglas del WAF"
+    comparison_operator = "GreaterThanThreshold"
+    evaluation_periods  = 3
+    datapoints_to_alarm = 2
+    threshold           = 100
+    treat_missing_data  = "notBreaching"
+    metric_queries = [
+      {
+        id          = "total"
+        expression  = "SUM(METRICS())"
+        label       = "Total bloqueadas"
+        return_data = true
+      },
+      {
+        id          = "r1"
+        return_data = false
+        metric = {
+          metric_name = "BlockedRequests"
+          namespace   = "AWS/WAFV2"
+          period      = 300
+          stat        = "Sum"
+          dimensions  = { WebACL = "mi-acl", Rule = "regla-1", Region = "us-east-1" }
+        }
+      },
+      {
+        id          = "r2"
+        return_data = false
+        metric = {
+          metric_name = "BlockedRequests"
+          namespace   = "AWS/WAFV2"
+          period      = 300
+          stat        = "Sum"
+          dimensions  = { WebACL = "mi-acl", Rule = "regla-2", Region = "us-east-1" }
+        }
+      }
+    ]
+  }
+}
+```
+
+---
+
+## Adoptar alarmas existentes con `alarm_name_override`
+
+Para traer al módulo una alarma que ya existe (sin recrearla ni perder su historial), se fija su nombre actual con `alarm_name_override` y se mueve el recurso en el estado con `moved`:
+
+```hcl
+moved {
+  from = aws_cloudwatch_metric_alarm.mi_alarma
+  to   = module.cloudwatch_alarms.aws_cloudwatch_metric_alarm.alarm["mi-alarma"]
+}
+
+module "cloudwatch_alarms" {
+  # ...
+  alarm_config = {
+    "mi-alarma" = {
+      alarm_name_override = "nombre-actual-de-la-alarma"
+      alarm_description   = "..."
+      # ...
+    }
+  }
+}
+```
+
+La clave del mapa sigue identificando la alarma dentro del módulo (dirección en el estado y claves de los outputs); solo cambia el nombre físico y el tag `Name`. Sin `alarm_name_override` el nombre es el estándar.
 
 ---
 
@@ -580,6 +655,7 @@ module "cloudwatch_alarms" {
 ├── versions.tf      # Versiones requeridas de Terraform y providers
 ├── providers.tf     # Configuración de providers
 ├── CHANGELOG.md     # Historial de cambios
+├── tests/           # Pruebas con `terraform test` (mock_provider, sin AWS; requieren Terraform >= 1.7)
 └── sample/          # Ejemplo funcional
     ├── main.tf            # Invocación del módulo
     ├── variables.tf       # Variables del ejemplo

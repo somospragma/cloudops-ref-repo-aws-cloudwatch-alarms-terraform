@@ -45,6 +45,7 @@ variable "common_tags" {
 variable "alarm_config" {
   description = "Configuración de alarmas de CloudWatch"
   type = map(object({
+    alarm_name_override       = optional(string, "")
     alarm_description         = string
     comparison_operator       = string
     evaluation_periods        = number
